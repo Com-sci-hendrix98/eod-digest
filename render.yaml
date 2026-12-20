@@ -1,0 +1,45 @@
+services:
+  - type: web
+    name: eod-digest
+    runtime: docker
+    plan: free
+    region: frankfurt
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /healthz
+    autoDeployTrigger: 'off'
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: EOD_AUTH_MODE
+        value: oidc
+      - key: EOD_EXTRACTION_MODE
+        value: live
+      - key: EOD_LLM_PROVIDER
+        value: gemini
+      - key: GEMINI_PRICING_TIER
+        value: free
+      - key: EOD_MAX_BATCH_UPDATES
+        value: "6"
+      - key: EOD_INGESTION_CONCURRENCY
+        value: "1"
+      - key: EOD_CORS_ORIGINS
+        value: ""
+      - key: EOD_DATABASE_URL
+        sync: false
+      - key: GEMINI_MODEL
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: OIDC_ISSUER
+        sync: false
+      - key: OIDC_CLIENT_ID
+        sync: false
+      - key: OIDC_CLIENT_SECRET
+        sync: false
+      - key: OIDC_REDIRECT_URI
+        sync: false
+      - key: OIDC_ALLOWED_EMAILS
+        sync: false
+      - key: EOD_SESSION_SECRET
+        sync: false
