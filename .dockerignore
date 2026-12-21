@@ -5,6 +5,7 @@
 **/dist
 **/__pycache__
 **/.pytest_cache
+**/pytest-of-*
 **/.mypy_cache
 **/.ruff_cache
 **/test-results
@@ -22,9 +23,13 @@ uv-cache
 **/.env.*
 !**/.env.example
 **/*.pem
+**/*.crt
+**/*.cer
 **/*.key
 **/*.p12
 **/*.pfx
+.vscode
+**/.vscode
 **/credentials*.json
 **/service-account*.json
 outputs

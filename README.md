@@ -44,7 +44,10 @@ Open http://localhost:5173. The Vite development server forwards API requests to
 | GEMINI_MODEL | gemini-3.5-flash-lite | Gemini model when `EOD_LLM_MODEL` is blank |
 | GEMINI_PRICING_TIER | free | `free` labels Gemini usage as Free-tier $0 token charges; `paid` enables estimates only when explicit Gemini rates are also configured |
 | EOD_DATABASE | eod.sqlite3 | SQLite database path, relative to the backend working directory |
-| EOD_DATABASE_URL | none | Optional PostgreSQL URL; when set, selects PostgreSQL instead of SQLite |
+| EOD_DATABASE_URL | none | Optional restricted PostgreSQL runtime URL; when set, selects PostgreSQL instead of SQLite |
+| EOD_DATABASE_CA_FILE | none | Required for PostgreSQL; absolute path to the Supabase root CA used with `sslmode=verify-full` |
+| EOD_MIGRATION_DATABASE_URL | none | Owner-level PostgreSQL URL used only by the explicit migration CLI; never configure this on the app service |
+| EOD_TEST_POSTGRES_URL | none | Optional PostgreSQL integration-test URL; test writes synthetic rows and leaves them in place |
 | EOD_AUTH_MODE | disabled | `disabled` for local-only development, `oidc` to require provider-independent OIDC |
 | APP_ENV | development | Set to `production` to enforce OIDC, PostgreSQL, live extraction and secure cookies |
 | EOD_SESSION_SECRET | none | Production server-side session signing/configuration secret; at least 32 bytes |
@@ -109,9 +112,9 @@ There is no free hosting combination I can recommend as reliable production stor
 
 ### PostgreSQL selection and migrations
 
-SQLite remains the default for local development and existing tests. `EOD_DATABASE_URL` explicitly selects the optional PostgreSQL adapter; install it with `python -m pip install -e ".[postgres,test]"`. PostgreSQL migrations are idempotent and transactional, and correction update/delete triggers preserve append-only history. Production startup does not run migrations: apply them explicitly to the selected PostgreSQL database with `python -m app.migrate`, then start the app. The command refuses to select SQLite implicitly. Never point it at the existing local database or a database containing data you do not intend to migrate.
+SQLite remains the default for local development and existing tests. `EOD_DATABASE_URL` selects the optional PostgreSQL runtime adapter; `EOD_DATABASE_CA_FILE` is required and points to the official Supabase root CA. The adapter requires `sslmode=verify-full`. PostgreSQL app startup never runs migrations. The explicit migration command reads the separate owner credential `EOD_MIGRATION_DATABASE_URL`, requires the same CA file, and is run as `uv run --project backend --extra postgres -- python -m app.migrate` with dotenv loading disabled. Never put the owner URL in the application service environment. The reviewed role grants are in `backend/deploy/postgres_runtime_role.sql`; the shared pooler username must be `role.project-ref`.
 
-PostgreSQL has not been exercised against a local server in this environment. The optional integration test runs only when `EOD_TEST_POSTGRES_URL` points to a dedicated disposable PostgreSQL database. It writes test records and deliberately checks the append-only delete trigger, so discard that entire disposable database after the test; do not point it at production or valuable data.
+PostgreSQL was verified against the dedicated Supabase project using the restricted runtime login, the official CA certificate, and `sslmode=verify-full`. Migration and runtime credentials are separate; production app startup uses only `EOD_DATABASE_URL` and never runs migrations. The optional runtime integration test is one-shot: it requires empty application tables, writes one marked synthetic batch, one update and one manual correction, and leaves all three records in place. It creates, reads, updates and deletes one session, leaving zero session rows. Do not rerun it against this project or any database where synthetic records must not accumulate. The live run confirmed foreign-key enforcement, runtime UPDATE/DELETE permission denial (`42501`), denied migration metadata access and schema creation, and enabled append-only trigger metadata. The UPDATE/DELETE probes were denied before trigger execution; direct trigger enforcement was not verified by this test.
 
 The readiness endpoint is `GET /healthz`; it checks the selected database and, for PostgreSQL, confirms the required schema exists. Configure hosting health checks to use `/healthz`. `EOD_SKIP_DB_INIT=1` remains a read-only smoke-test setting and disables ingestion; it is not a production migration strategy.
 
@@ -213,18 +216,20 @@ The original `AI_Developer_Build_Test.md` is not present in this checkout or the
 | Allow manual corrections | Implemented and tested | API and permanent Playwright workflow |
 | Keep append-only correction history | Implemented and tested | SQLite trigger and history tests |
 | Record reviewer attribution as unauthenticated | Implemented and tested | API/UI tests; attribution is explicitly not authentication |
-| Preserve database integrity and migration safety | Implemented and tested | Additive SQLite migration and integrity tests. PostgreSQL integration remains unverified without a disposable PostgreSQL server |
+| Preserve database integrity and migration safety | Implemented and tested | Additive SQLite tests, hosted migration idempotency fingerprints, and a one-shot restricted-role PostgreSQL integration. Three synthetic records remain in the dedicated Supabase database; direct trigger execution was not tested |
 | Enforce status consistency against unresolved blockers | Implemented and tested | Provider-independent business-rule tests, API persistence, and Playwright coverage; raw and effective statuses remain auditable |
 
 ### Final offline results
 
-Run with dotenv loading disabled, provider calls mocked, and test databases directed to temporary paths:
+Assessment baseline verification used dotenv-disabled, provider-mocked tests and temporary databases. The later deployment-tooling regression, also run with dotenv disabled, credential-related environment variables removed, providers mocked, and temporary test paths, passed **196 backend tests**, skipped **1 optional hosted PostgreSQL integration test**, and passed **19 subtests**. It emitted three dependency deprecation warnings. No PostgreSQL integration was rerun during that offline regression.
 
-- Backend: **87 passed, 1 skipped**. The skipped test requires a disposable PostgreSQL server.
+The current assessment/browser checks report:
+
+- Backend assessment baseline: **87 passed, 1 skipped**. The later deployment-tooling regression is reported above.
 - Permanent Playwright browser suite: **5 passed** using its deterministic isolated backend.
-- Application TypeScript check: passed via `npm run build` (`tsc -b`).
+- Application TypeScript check: passed.
 - E2E TypeScript check: passed via `npm run typecheck:e2e`.
-- Production build: passed via `npm run build`.
+- Vite production bundle: passed.
 
 Three dependency deprecation warnings remain in FastAPI/Starlette's httpx integration and Authlib's legacy httpx/Jose imports.
 
@@ -248,6 +253,7 @@ Provider-reported usage was **1,459 input**, **493 output**, and **1,952 total t
 - The checked-in assessment brief is absent, so the matrix above is based on the supplied requirement list rather than a line-by-line source-file comparison.
 - PostgreSQL has not been verified against a local PostgreSQL service. OIDC is implemented but no external provider account has been created or configured.
 - No hosting provider, deployment URL, persistent hosted database, or production environment is configured. Free-hosting tiers evaluated earlier had sleep, expiry, pause, backup, or data-retention limitations and are not recommended for private contractor data.
+- The separate deployment workspace has completed hosted PostgreSQL schema migration, restricted runtime-role creation, and one one-shot runtime integration. The integration left one identifiable synthetic batch, update and correction in the Supabase project. Do not repeat it. The web application itself has not been deployed.
 - Local auth defaults to disabled and is for a trusted development machine only. Do not expose it publicly. Reviewer attribution remains unauthenticated.
 - The Gemini Free-tier label and `$0` display come from local configuration; the application cannot inspect the Google project's actual billing plan. Google Free-tier privacy terms may allow submitted content to be used to improve its products. Do not send real contractor data through that tier.
 
@@ -259,13 +265,19 @@ Deployment preparation was performed in a separate workspace so the accepted loc
 
 ### Phase 2 local checks
 
-- Backend: **96 passed, 1 skipped**. The skip is the optional PostgreSQL integration test; no PostgreSQL server was configured or contacted.
+- Backend: **102 passed, 1 skipped**. The skip is the optional PostgreSQL integration test; no PostgreSQL server was configured or contacted.
 - Permanent Playwright suite: **5 passed** with its isolated mock backend and temporary SQLite database.
 - Application TypeScript check and production frontend build: passed.
 - E2E TypeScript check: passed.
 - Static asset, SPA routing, host/callback, cookie, request/concurrency, TLS configuration, and repository-exclusion checks: passed.
 - Dependency lock validation: passed. Docker image build: not run because Docker is unavailable.
 - Three existing deprecation warnings remain in the FastAPI/Starlette httpx integration and Authlib's httpx/Jose APIs.
+
+### Phase 4L and 4M hosted PostgreSQL milestones
+
+Phase 4L completed with a restricted `eod_digest_runtime` login, verified full TLS, expected effective privileges, unchanged PUBLIC ACLs, unchanged schema and migration fingerprints, and zero application rows at role-creation time. Phase 4M then completed one bounded live integration using that runtime login: one synthetic batch, one update and one manual correction remain in the database; the test left zero session rows, invoked no migrations, and made no LLM calls. Foreign-key enforcement passed. Correction UPDATE and DELETE were denied with SQLSTATE `42501`, migration metadata reads and schema creation were denied, and the two protection triggers were observed enabled. Those permission-denied attempts did not execute the triggers, so direct trigger enforcement is not claimed. The test is one-shot and must not be repeated against the same project.
+
+Phase 4F adds offline checks for CA-backed `verify-full` configuration, separate owner/runtime PostgreSQL URLs, migration redaction and disabled runtime auto-migration, minimum runtime-role grants, certificate/build-context exclusion, and a non-root container identity. No PostgreSQL connection or SQL was executed.
 
 ## Assessment demonstration
 

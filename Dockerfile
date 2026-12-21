@@ -23,4 +23,5 @@ COPY backend/app ./app
 COPY --from=frontend-build /src/frontend/dist /app/frontend/dist
 
 EXPOSE 10000
+USER 65532:1000
 CMD ["sh", "-c", "exec /app/backend/.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port \"${PORT:-10000}\" --no-proxy-headers"]

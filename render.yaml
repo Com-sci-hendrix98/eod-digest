@@ -27,6 +27,8 @@ services:
         value: ""
       - key: EOD_DATABASE_URL
         sync: false
+      - key: EOD_DATABASE_CA_FILE
+        value: /etc/secrets/supabase-ca.crt
       - key: GEMINI_MODEL
         sync: false
       - key: GEMINI_API_KEY

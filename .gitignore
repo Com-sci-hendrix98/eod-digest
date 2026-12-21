@@ -5,6 +5,7 @@
 .venv/
 __pycache__/
 .pytest_cache/
+pytest-of-*/
 *.pyc
 *.sqlite3
 *.sqlite
@@ -21,12 +22,15 @@ work/
 .ruff_cache/
 .coverage
 htmlcov/
+.vscode/
 playwright-report/
 test-results/
 *.log
 *.zip
 uv-cache/
 *.pem
+*.crt
+*.cer
 *.key
 *.p12
 *.pfx

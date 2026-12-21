@@ -2,6 +2,7 @@
 
 import json
 from datetime import datetime, timezone
+from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from uuid import uuid4
 
@@ -9,23 +10,44 @@ from .schemas import Batch, BatchInfo, BatchUsage, Extraction, ManualCorrection,
 from .usage import summarize_usage
 
 
-def verified_tls_database_url(url: str) -> str:
-    """Require hostname-verified TLS without logging or exposing credentials."""
-    parsed = urlsplit(url)
-    if parsed.scheme not in {"postgres", "postgresql"} or not parsed.hostname:
+def verified_tls_database_url(url: str, ca_file: str | None) -> str:
+    """Require Supabase CA-backed hostname-verified TLS without logging secrets."""
+    try:
+        parsed = urlsplit(url)
+        hostname = parsed.hostname
+    except ValueError:
+        raise RuntimeError("EOD_DATABASE_URL must be a valid PostgreSQL URL.") from None
+    if parsed.scheme not in {"postgres", "postgresql"} or not hostname:
         raise RuntimeError("EOD_DATABASE_URL must be a valid PostgreSQL URL.")
+    if not ca_file:
+        raise RuntimeError("EOD_DATABASE_CA_FILE must point to the Supabase root CA certificate.")
+    certificate = Path(ca_file).expanduser()
+    if not certificate.is_absolute() or not certificate.is_file():
+        raise RuntimeError("EOD_DATABASE_CA_FILE must point to an accessible CA certificate file.")
+    certificate = certificate.resolve()
     query = parse_qsl(parsed.query, keep_blank_values=True)
     modes = [value.casefold() for key, value in query if key.casefold() == "sslmode"]
     if len(modes) > 1 or (modes and modes[0] != "verify-full"):
         raise RuntimeError("PostgreSQL connections require sslmode=verify-full.")
-    query = [(key, value) for key, value in query if key.casefold() != "sslmode"]
+    roots = [value for key, value in query if key.casefold() == "sslrootcert"]
+    if len(roots) > 1:
+        raise RuntimeError("PostgreSQL connections require exactly one configured CA certificate.")
+    if roots:
+        try:
+            configured_certificate = Path(roots[0]).expanduser().resolve(strict=True)
+        except (OSError, RuntimeError, ValueError):
+            raise RuntimeError("The PostgreSQL CA certificate path is unavailable.") from None
+        if configured_certificate != certificate:
+            raise RuntimeError("The PostgreSQL CA certificate configuration is inconsistent.")
+    query = [(key, value) for key, value in query if key.casefold() not in {"sslmode", "sslrootcert"}]
     query.append(("sslmode", "verify-full"))
+    query.append(("sslrootcert", str(certificate)))
     return urlunsplit((parsed.scheme, parsed.netloc, parsed.path, urlencode(query), parsed.fragment))
 
 
 class PostgresDatabase:
-    def __init__(self, url: str, *, initialize: bool = True):
-        self.url = verified_tls_database_url(url)
+    def __init__(self, url: str, *, ca_file: str | None, initialize: bool = False):
+        self.url = verified_tls_database_url(url, ca_file)
         if initialize:
             self.migrate()
 
@@ -35,7 +57,10 @@ class PostgresDatabase:
             from psycopg.rows import dict_row
         except ImportError as exc:
             raise RuntimeError("PostgreSQL support requires installing the 'postgres' extra.") from exc
-        return connect(self.url, row_factory=dict_row)
+        try:
+            return connect(self.url, row_factory=dict_row)
+        except Exception:
+            raise RuntimeError("PostgreSQL connection failed; connection details were redacted.") from None
 
     def migrate(self) -> None:
         # All DDL is transactional and idempotent. The correction table is append-only

@@ -175,7 +175,13 @@ def create_app(database: Database | None = None, extractor: ExtractionService | 
         db = database
     elif os.getenv("EOD_DATABASE_URL"):
         from .postgres_database import PostgresDatabase
-        db = PostgresDatabase(os.environ["EOD_DATABASE_URL"], initialize=not (skip_db_init or production))
+        # PostgreSQL DDL is always applied by the explicit owner-credential
+        # migration command. The runtime role never receives migration privileges.
+        db = PostgresDatabase(
+            os.environ["EOD_DATABASE_URL"],
+            ca_file=os.getenv("EOD_DATABASE_CA_FILE"),
+            initialize=False,
+        )
     else:
         db = Database(initialize=not skip_db_init, read_only=skip_db_init)
     service = extractor or ExtractionService()
