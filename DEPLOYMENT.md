@@ -1,33 +1,30 @@
-# Deployment preparation (Render + Supabase)
+# EOD Digest hosted deployment and operations
 
-This configuration is for a private, synthetic-data demonstration. Do not put real contractor information into the zero-cost deployment described here. Render Free services can sleep and lose local files, and Supabase Free projects can pause and do not include automated backups. A free-tier deployment is not a production availability or recovery plan.
+The deployed application is https://eod-digest.onrender.com, from private repository Com-sci-hendrix98/eod-digest, commit `0c7c12231e60fc9ae90ec50e974b9ef920facc4b`. This is a **synthetic-data demonstration**, not an approved environment for private contractor information. Render Free services can sleep and lose local files, and Supabase Free projects can pause and do not include automatic backups. Free-tier hosting is not a production availability or recovery plan.
 
 ## Architecture
 
-One Render Free Docker web service builds the React/Vite frontend and serves it from FastAPI under one HTTPS origin. API and OIDC paths are same-origin. The service uses Supabase PostgreSQL through the IPv4 shared session pooler with hostname-verified TLS. Session records and application data are stored in PostgreSQL. The application process never selects SQLite in production and never runs migrations at startup.
+Render runs a Free Docker web service. The multi-stage image builds React/Vite and serves its static files from FastAPI under the same HTTPS origin as `/api`, `/auth` and `/healthz`. FastAPI binds to Render's dynamic `PORT`. Application and session data use Supabase Free PostgreSQL through the shared Session pooler. The application uses the restricted `eod_digest_runtime` role with the official CA and `sslmode=verify-full`. Production startup does not run migrations or use the database-owner credential.
 
-The Render service is pinned to Frankfurt to pair with a Supabase Frankfurt project. Region choice is not a compliance determination. Neither provider currently lists a South African region.
+The Render service is pinned to Frankfurt and the Supabase project is in Ireland. Region selection is not a compliance determination. Neither provider lists a South African region.
 
-## Before creating any service
+## Auth0 configuration
 
-1. Review the private source tree and repository exclusions. Never include `.env`, database files, archives, credentials or temporary demonstration configs.
-2. Create a private GitHub repository and push only a reviewed commit. Do not include the verified assessment ZIP in Git.
-3. Create a Supabase Free project in Frankfurt. Do not add billing. Save the database password in a password manager.
-4. In Supabase's Connect dialog choose the **Session pooler** connection string. Keep its exact hostname and port `5432`. The shared pooler username is `role.<project-ref>`; do not compose the pooler host from the region. Download the Supabase root CA from Database Settings → SSL Configuration. The application requires this CA and `sslmode=verify-full`; never fall back to `require` or `prefer`.
-5. Create a Render Web Service from the private repository and select the Blueprint `render.yaml`. Confirm the service plan is **Free** before creating it. Do not add a payment method or enable a paid plan.
+The deployed app uses Auth0 on the standard tenant domain and a **Regular Web Application**. The backend uses Authorization Code, PKCE S256, `client_secret_basic`, and scopes `openid email profile`. Auth0 Database self-registration is enabled for this synthetic demonstration. Registration alone does not grant app access: the callback requires a verified email and an exact match in `OIDC_ALLOWED_EMAILS`.
 
-## OIDC provider
-
-The application needs an OIDC provider; it does not create or manage one. Auth0 Free is one provider-independent-compatible option. A custom Auth0 domain requires card verification, so use the standard provider hostname if no card may be supplied. Confirm the provider's current Free limits and terms in its dashboard before proceeding.
-
-After Render assigns the service hostname, configure an OIDC application and register exactly:
+The exact Allowed Callback URL and `OIDC_REDIRECT_URI` are:
 
 ```text
-https://<render-host>/auth/callback
+https://eod-digest.onrender.com/auth/callback
 ```
 
-Set the same HTTPS host in the provider's allowed callback list. Restrict access to the specific verified emails in `OIDC_ALLOWED_EMAILS`. The application rejects unverified or unlisted emails. Do not use broad signup or treat the reviewer-name field as authentication.
+Allowed Logout URLs, Allowed Web Origins and Allowed Origins (CORS) remain blank for the current implementation. `/auth/logout` clears the EOD Digest local session and reloads the page; it does not sign the user out of the Auth0 session. The owner's registration, email verification and authenticated dashboard access were confirmed. `gabe@reworkssolutions.com` is in the application email allowlist, but Gabe's actual login has not been tested. Reviewer labels on manual corrections are unauthenticated attribution, separate from OIDC identity.
 
+Auth0 Free advertises $0 signup without a payment card and includes Database connections. The current pricing table does not include Email Workflow or Pro MFA on Free. Owner verification worked, but reviewer email delivery and login have not been tested. Do not add a payment method, choose a paid plan or enable paid features; a custom domain requires card verification. Recheck current terms in the Auth0 dashboard. [Auth0 pricing](https://auth0.com/pricing)
+
+## Render and Supabase configuration
+
+The service uses the `render.yaml` Blueprint with the Free plan. Render supplies `PORT` and `RENDER_EXTERNAL_HOSTNAME`; the app validates the exact production host and HTTPS callback. `EOD_CORS_ORIGINS` is empty for same-origin access. `render.yaml` and the environment table below list the required variables; secrets belong only in Render's server-side environment settings, never in Git, build arguments or browser variables.
 ## Required Render environment variables
 
 `render.yaml` sets non-secret production mode, provider selection and request limits. Render provides `PORT` and `RENDER_EXTERNAL_HOSTNAME` at runtime. The application uses the latter for exact host validation unless `EOD_ALLOWED_HOSTS` is explicitly set.
@@ -49,6 +46,19 @@ Set these values in Render's environment UI. Do not put their values in Git, bui
 | `EOD_ALLOWED_HOSTS` | Optional exact hostname list, needed to add a custom domain |
 
 `EOD_LLM_PROVIDER=gemini`, `GEMINI_PRICING_TIER=free`, `APP_ENV=production`, `EOD_AUTH_MODE=oidc`, and `EOD_EXTRACTION_MODE=live` are configured by the Blueprint. There is no mock fallback. If Gemini is unavailable or the key is rejected, extraction fails into review; the application does not switch providers.
+
+## Hosted smoke and functional verification
+
+The owner confirmed the following hosted results; they were not rerun during this documentation update:
+
+- Docker build and application startup succeeded. `GET /healthz` returned HTTP 200. An unauthenticated `GET /api/batches` returned HTTP 401.
+- Owner registration, email verification and authenticated dashboard access succeeded. The allowlisted reviewer login has not been tested.
+- A batch with the six official synthetic updates was submitted on December 21, 2026. Five Gemini extractions succeeded. Naledi's extraction returned HTTP 503 `UNAVAILABLE` (`provider_availability_error`) after three attempts. The failure was isolated and the other five results were retained.
+- Naledi was manually corrected to `Blocked`, and the correction remained after refreshing the webpage. This is a human correction, **not** a successful live AI extraction. The 503 demonstrates retries, row-level failure isolation and human review safeguards operating correctly.
+- Corvale and Corvale Billing grouping, blocked-first ordering, Lerato's prompt-injection handling, and all four client summaries were verified. The Bright ABA summary was copied and checked. Batch and correction persistence were confirmed after refresh.
+- Hosted AI usage was **1,206 input tokens**, **400 output tokens**, and **1,606 total reported tokens**, across **10 extraction attempts**. Reasoning-token usage was unavailable, provider usage was partial, and estimated cost was unavailable. The configured Free-tier display is not independent verification of Google billing.
+
+Do not repeatedly submit the six samples during review: that makes live Gemini requests and can consume quota. The hosted database retains the synthetic demonstration data.
 
 ## PostgreSQL migration and runtime role
 

@@ -102,9 +102,9 @@ Local development defaults to `EOD_AUTH_MODE=disabled` so the existing local wor
 
 OIDC is provider-independent and uses Authlib discovery, authorization-code flow, PKCE S256, state, nonce, and Authlib's validated ID-token claims. The callback also requires a verified email on `OIDC_ALLOWED_EMAILS`. The app stores an opaque random session ID, authenticated with an HMAC, in an `HttpOnly`, `SameSite=Lax`, `Secure` (production) cookie; session contents remain server-side and expire after eight hours. Local SQLite development stores auth sessions in the separate `EOD_SESSION_DATABASE` file (`eod-sessions.sqlite3` by default), never in the existing EOD updates database. With PostgreSQL selected, sessions use its `eod_sessions` table. State-changing requests require a synchronizer CSRF token in `X-CSRF-Token`. `/auth/session` supplies the current status/token and `/auth/logout` clears the session. Reviewer names on manual corrections remain local, unauthenticated attribution fields and are not linked to the OIDC identity.
 
-No provider account is included or configured. Before production, register an OIDC client with any provider that supports standard discovery and authorization code flow; set the exact callback URI and a small verified-email allowlist. Keep the client secret and `EOD_SESSION_SECRET` in server-side environment settings only. Never use the frontend `VITE_` namespace for credentials.
+The hosted service uses Auth0 with Authorization Code, PKCE S256 and backend-side client authentication. The callback requires a verified email on the configured allowlist. The owner account was verified; the allowlisted reviewer account has not yet completed a login. Keep OIDC secrets and `EOD_SESSION_SECRET` in server-side environment settings only. Never use the frontend `VITE_` namespace for credentials.
 
-Provider notes checked 2026-12-20: Auth0 advertises a $0 Free plan up to 25,000 monthly active users with no card required for ordinary signup; custom domains require card verification, so the default provider hostname would be needed to keep setup card-free. Google supports standard OIDC, but project/consent-screen setup and any payment-method prompts depend on the account; its external-app testing mode has a 100-user test limit. This app asks only for `openid email profile` and does not request offline access or refresh tokens. Google Identity Platform is excluded because its OIDC/SAML free tier is only 50 monthly active users and then becomes billable. These are provider terms, not guarantees, and no account was created.
+Provider notes checked 2026-12-20: Auth0 Free advertises up to 25,000 monthly active users and no card for ordinary signup; custom domains require card verification. The Auth0 tenant and application are now configured on the standard domain. Auth0 Free does not include Email Workflow or Pro MFA; owner verification and login worked, but reviewer email delivery and login have not been tested. Google supports standard OIDC, but project/consent-screen setup and any payment-method prompts depend on the account; its external-app testing mode has a 100-user test limit. This app asks only for `openid email profile` and does not request offline access or refresh tokens. Google Identity Platform is excluded because its OIDC/SAML free tier is only 50 monthly active users and then becomes billable. Provider terms and availability can change.
 
 ### Free hosting feasibility
 
@@ -198,7 +198,7 @@ The original `AI_Developer_Build_Test.md` is not present in this checkout or the
 | --- | --- | --- |
 | Paste multiple EOD updates | Implemented and tested | Batch API and permanent Playwright suite |
 | Upload a batch of EOD updates | Implemented and tested | UTF-8 `.txt` upload validation and Playwright coverage |
-| Extract contractor, client, hours, tasks, status and blockers with an LLM | Implemented and tested | OpenAI/Gemini adapter tests and final six-sample Gemini POST batch; deterministic unresolved-blocker consistency validation |
+| Extract contractor, client, hours, tasks, status and blockers with an LLM | Implemented and tested | OpenAI/Gemini adapter tests; hosted synthetic batch had five successful Gemini extractions and one HTTP 503 failure routed to manual review; deterministic unresolved-blocker consistency validation |
 | Validate model output against a schema | Implemented and tested | Strict Pydantic schema, provider tests, invalid output review path |
 | Retry or flag invalid extraction | Implemented and tested | Retry/review tests for both providers; one-attempt bounded live verification |
 | Keep one failed row from crashing a batch | Implemented and tested | Isolated-row backend and browser integration tests |
@@ -209,7 +209,7 @@ The original `AI_Developer_Build_Test.md` is not present in this checkout or the
 | Detect repeated blockers | Implemented and tested | Normalized exact-phrase recurrence tests and browser coverage; paraphrases are not fuzzy-matched |
 | Log token usage and estimated batch cost | Implemented and tested | Provider tests and final live token totals; configured Free-tier cost is a local label, not billing verification |
 | Include meaningful extraction tests | Implemented and tested | Focused extraction, provider, batch, and official-sample tests |
-| Deploy to Netlify or a suitable equivalent | Preparation complete; not deployed | Docker/Render and Supabase setup are documented and locally checked; no external account, hosted database, or deployment URL exists |
+| Deploy to Netlify or a suitable equivalent | Deployed and smoke tested | Render Free Docker service at [eod-digest.onrender.com](https://eod-digest.onrender.com), backed by Supabase Free PostgreSQL; health and authentication checks passed |
 | Resist prompt injection | Implemented and tested | System instruction and tests; Lerato's live embedded instruction was ignored |
 | Preserve original update text | Implemented and tested | Live POST/readback asserted all six exact source strings |
 | Record UTC receipt and processing timestamps | Implemented and tested | Backend timestamp and failed-extraction tests |
@@ -218,6 +218,7 @@ The original `AI_Developer_Build_Test.md` is not present in this checkout or the
 | Record reviewer attribution as unauthenticated | Implemented and tested | API/UI tests; attribution is explicitly not authentication |
 | Preserve database integrity and migration safety | Implemented and tested | Additive SQLite tests, hosted migration idempotency fingerprints, and a one-shot restricted-role PostgreSQL integration. Three synthetic records remain in the dedicated Supabase database; direct trigger execution was not tested |
 | Enforce status consistency against unresolved blockers | Implemented and tested | Provider-independent business-rule tests, API persistence, and Playwright coverage; raw and effective statuses remain auditable |
+| Require authenticated access in production | Deployed and owner-login verified | Auth0 Authorization Code with PKCE, verified-email allowlist, server-side sessions and CSRF protection; reviewer login is not yet verified |
 
 ### Final offline results
 
@@ -233,7 +234,7 @@ The current assessment/browser checks report:
 
 Three dependency deprecation warnings remain in FastAPI/Starlette's httpx integration and Authlib's legacy httpx/Jose imports.
 
-### Bounded live Gemini verification
+### Earlier isolated live Gemini verification
 
 The final run used the configured `gemini-3.5-flash-lite` model and Free-tier cost mode, with one application attempt and one SDK HTTP attempt per update. It sent exactly six synthetic updates through `POST /api/batches` using a fresh temporary SQLite database. No OpenAI, mock fallback, billing change, or real contractor data was used.
 
@@ -245,23 +246,33 @@ The final live batch returned Zanele as `blocked` with the unresolved payer-repl
 
 After schema validation, a provider-independent rule classifies blocker descriptions. A confirmed unresolved blocker changes an `on_track` result to effective `blocked`; an `absent` status remains absent even when an explicit reason is preserved as a blocker. Clearly resolved historical blockers do not force a blocked status. Ambiguous contradictions use the existing review-required workflow. When normalization occurs, the API exposes the raw model extraction as `ai_extraction` and the effective result as `extraction`. `failure_details` records the exact raw model JSON, raw/effective statuses, and a reason code. The dashboard labels both statuses and provides a disclosure of the original response. This uses an existing JSON column and needs no schema migration. Manual corrections still take precedence and do not alter the AI audit data.
 
-Provider-reported usage was **1,459 input**, **493 output**, and **1,952 total tokens**. Cached and reasoning token values were unavailable. The app displayed configured Free-tier cost as `$0` (`cost_status=free_tier`). This does not prove Google's billing state or absence of charges; verify billing in AI Studio. Free-tier data handling may permit Google product improvement, so use only synthetic material on that tier. The six-request limit was used; no further live calls were made.
+That earlier isolated run reported **1,459 input**, **493 output**, and **1,952 total tokens**. Cached and reasoning token values were unavailable. The app displayed configured Free-tier cost as `$0` (`cost_status=free_tier`). This does not prove Google's billing state or absence of charges. This is historical evidence and is separate from the hosted demonstration below.
+
+### Hosted deployment and final hosted functional verification
+
+The deployed application is available at [https://eod-digest.onrender.com](https://eod-digest.onrender.com). The private source repository is [Com-sci-hendrix98/eod-digest](https://github.com/Com-sci-hendrix98/eod-digest), with deployed commit `0c7c12231e60fc9ae90ec50e974b9ef920facc4b`. Render serves the built React/Vite frontend and FastAPI backend from one origin. The service uses Supabase Free PostgreSQL through the shared session pooler with the restricted runtime role and CA-verified TLS. Auth0 uses Authorization Code, PKCE, verified-email allowlisting and secure server-side sessions. Gemini is configured as `gemini-3.5-flash-lite` in the Free-tier mode.
+
+The following hosted results were confirmed by the owner on **December 21, 2026**; they were not rerun during this documentation update. Docker build and application startup succeeded, `/healthz` returned HTTP 200, and an unauthenticated `/api/batches` request returned HTTP 401. Registration, email verification and dashboard access were tested with the owner's account. Gabe's email is configured in the allowlist, but his login has not been tested.
+
+In the hosted six-sample demonstration, six official synthetic updates were submitted. Five Gemini extractions succeeded. Naledi's extraction failed after three attempts with HTTP 503 `UNAVAILABLE` (`provider_availability_error`). The row failure was isolated and the other five results were retained. Naledi was then manually corrected to `Blocked`; the correction remained after a page refresh. This correction is a human review result, **not** a successful live AI extraction. The 503 demonstrates the retry, failure-isolation and human-review safeguards working as designed. The run also confirmed Corvale/Corvale Billing grouping, blocked-first ordering, Lerato's prompt-injection resistance, four client summaries, a copied and checked Bright ABA summary, and persistence of the batch and correction after refresh.
+
+Hosted usage reported **1,206 input tokens**, **400 output tokens**, and **1,606 total tokens** across **10 extraction attempts**. Reasoning-token usage was unavailable, provider usage was partial, and estimated cost was unavailable. The configured Free-tier label is not independent verification of Google billing status.
 
 ### Known limits and private-data handling
 
 - The blocker classifier uses a conservative vocabulary. Ambiguous wording is sent to review; unusual phrasing may require human review instead of automatic normalization.
 - The checked-in assessment brief is absent, so the matrix above is based on the supplied requirement list rather than a line-by-line source-file comparison.
-- PostgreSQL has not been verified against a local PostgreSQL service. OIDC is implemented but no external provider account has been created or configured.
-- No hosting provider, deployment URL, persistent hosted database, or production environment is configured. Free-hosting tiers evaluated earlier had sleep, expiry, pause, backup, or data-retention limitations and are not recommended for private contractor data.
-- The separate deployment workspace has completed hosted PostgreSQL schema migration, restricted runtime-role creation, and one one-shot runtime integration. The integration left one identifiable synthetic batch, update and correction in the Supabase project. Do not repeat it. The web application itself has not been deployed.
+- PostgreSQL was tested against the hosted Supabase project; it was not tested against a local PostgreSQL service. The Auth0 owner-account login was verified, but Gabe's login has not been tested.
+- The hosted app and database use Free tiers. Render can sleep and has ephemeral local storage; Supabase Free can pause and does not provide automatic backups. This is a synthetic-data demonstration, not a durable production or private-contractor-data environment.
+- The one-shot restricted-role PostgreSQL integration left one synthetic batch, update and correction in Supabase. The later hosted Gemini demonstration also left its submitted synthetic batch and manually corrected Naledi record. Do not repeat one-shot tests or resubmit the demonstration batch unnecessarily.
 - Local auth defaults to disabled and is for a trusted development machine only. Do not expose it publicly. Reviewer attribution remains unauthenticated.
 - The Gemini Free-tier label and `$0` display come from local configuration; the application cannot inspect the Google project's actual billing plan. Google Free-tier privacy terms may allow submitted content to be used to improve its products. Do not send real contractor data through that tier.
 
-## Deployment preparation
+## Deployment and demonstration
 
-See [DEPLOYMENT.md](DEPLOYMENT.md) for the prepared single-origin Render/Supabase architecture, production configuration, migrations, security checks, rollback and current free-tier limitations. This configuration has not been deployed or connected to an external database.
+See [DEPLOYMENT.md](DEPLOYMENT.md) for the deployed single-origin Render/Supabase architecture, Auth0 configuration, PostgreSQL migration evidence, security checks, rollback and current free-tier limitations.
 
-Deployment preparation was performed in a separate workspace so the accepted local implementation and submission ZIP remain unchanged. It used isolated temporary SQLite databases, disabled dotenv, and deterministic provider fakes. No live Gemini/OpenAI calls were made during preparation. Docker was not available, so the container image has not been built locally.
+The local deployment-preparation checks used isolated temporary databases, disabled dotenv and deterministic provider fakes. The hosted functional verification used only the six synthetic assessment samples and the configured Gemini provider. No OpenAI request was made for the hosted demonstration.
 
 ### Phase 2 local checks
 
@@ -279,12 +290,13 @@ Phase 4L completed with a restricted `eod_digest_runtime` login, verified full T
 
 Phase 4F adds offline checks for CA-backed `verify-full` configuration, separate owner/runtime PostgreSQL URLs, migration redaction and disabled runtime auto-migration, minimum runtime-role grants, certificate/build-context exclusion, and a non-root container identity. No PostgreSQL connection or SQL was executed.
 
-## Assessment demonstration
+## Reviewer demonstration
 
-1. Start the backend in `backend` with the virtual environment activated and `python -m uvicorn app.main:app --reload --port 8000`.
-2. Start the frontend in `frontend` with `npm run dev`, then open `http://localhost:5173`.
-3. For an offline demonstration, use the committed Playwright suite as the verified deterministic walkthrough: `npm run test:e2e`. It creates an isolated temporary database and does not call an LLM.
-4. To demonstrate live extraction, configure Gemini as described above and use only the six synthetic assessment examples. The final bounded live run classified Zanele as blocked. Explain that Gemini Free-tier billing and privacy terms cannot be independently verified by the app.
-5. Show client grouping and blocked-first order, then expand an original update. For manual review, use a Needs review row from the deterministic suite and demonstrate the correction history and unauthenticated reviewer label.
+1. Open [https://eod-digest.onrender.com](https://eod-digest.onrender.com) and select the Auth0 sign-in flow.
+2. Register with an email address that is already configured in the application's allowlist, then complete Auth0's email verification. Do not share account credentials. The owner account completed this flow; Gabe's first login remains untested.
+3. Sign in and inspect the existing synthetic demonstration batch. Do not resubmit the samples or trigger more Gemini calls during review.
+4. Show client grouping, blocked-first ordering, original source text, extraction status, client summaries, recurring blockers, and usage/cost display. For Naledi, explain that Gemini returned HTTP 503 after three attempts; the row was then manually corrected to Blocked. Show the correction and its persistence after refresh, and distinguish it from AI output.
+5. Explain that the application uses the restricted PostgreSQL role and verified TLS. The separate one-shot PostgreSQL integration left one synthetic batch, update and manual correction; its correction UPDATE/DELETE probes were denied before trigger execution, so direct hosted trigger execution is not claimed.
+6. For deterministic offline coverage, run `npm run test:e2e` from `frontend`; it uses an isolated temporary database and mocked extraction. The prior suite result was five passing Playwright tests. Do not describe this as the hosted live workflow.
 
-No screen recording was created by this run. Do not describe the local application as deployed or claim a recording exists.
+The assessment brief did not request a screen-recording artifact in this documentation phase; no recording URL is documented here.
